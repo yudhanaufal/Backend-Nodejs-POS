@@ -106,7 +106,7 @@ class Produk {
   /**
    * GET BY TOKO - Get produk by toko_id
    */
-  static async getByTokoId(tokoId, page = 1, limit = 500) {
+  static async getByTokoId(tokoId, page = 1, limit = 600) {
     const offset = (page - 1) * limit;
 
     const [rows] = await db.query(
