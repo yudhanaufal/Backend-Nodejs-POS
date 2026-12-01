@@ -20,7 +20,7 @@ class Setoran {
    * READ - Get all setoran dengan pagination
    * Bisa filter by toko_id, users_id, tanggal
    */
-  static async getAll(page = 1, limit = 10, filters = {}) {
+  static async getAll(page = 1, limit = 100, filters = {}) {
     const offset = (page - 1) * limit;
     let whereClause = '';
     const params = [];
@@ -109,7 +109,7 @@ class Setoran {
   /**
    * READ - Get setoran by toko_id
    */
-  static async getByTokoId(tokoId, page = 1, limit = 10, filters = {}) {
+  static async getByTokoId(tokoId, page = 1, limit = 100, filters = {}) {
     const offset = (page - 1) * limit;
     let whereClause = 'WHERE s.toko_id = ?';
     const params = [tokoId];
