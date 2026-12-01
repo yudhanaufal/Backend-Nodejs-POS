@@ -120,7 +120,7 @@ exports.createOperasional = async (req, res) => {
 exports.getAllOperasional = async (req, res) => {
   try {
     const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 10;
+    const limit = parseInt(req.query.limit) || 100;
     const toko_id = req.query.toko_id;
     const users_id = req.query.users_id;
     const start_date = req.query.start_date;
@@ -200,7 +200,7 @@ exports.getOperasionalByToko = async (req, res) => {
   try {
     const { toko_id } = req.params;
     const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 10;
+    const limit = parseInt(req.query.limit) || 100;
     const start_date = req.query.start_date;
     const end_date = req.query.end_date;
     const users_id = req.query.users_id;
