@@ -3,6 +3,14 @@ const Toko = require('../models/Toko');
 const User = require('../models/Users');
 const Produk = require('../models/Produk');
 
+// Kolom return.tanggal bertipe DATE. Terima DD-MM-YYYY maupun YYYY-MM-DD.
+const normalizeReturnDate = (value) => {
+  const raw = String(value || '').trim();
+  const dmy = raw.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  return raw;
+};
+
 /**
  * @desc    Create new return dengan detail
  * @route   POST /api/return
@@ -10,10 +18,28 @@ const Produk = require('../models/Produk');
  */
 exports.createReturn = async (req, res) => {
   try {
-    const { tanggal, users_id, toko_id, keterangan, status, details } = req.body;
+    const { tanggal, toko_id, keterangan, details } = req.body;
+
+    const canCrossToko = ['admin', 'owner'].includes(req.user.role);
+    const tokenToko = req.user.toko_id != null ? req.user.toko_id : null;
+    const effectiveToko = canCrossToko ? (toko_id || tokenToko) : tokenToko;
+
+    if (!effectiveToko) {
+      return res.status(400).json({
+        success: false,
+        message: "Toko return tidak dapat ditentukan"
+      });
+    }
+
+    if (!canCrossToko && String(toko_id) !== String(tokenToko)) {
+      return res.status(403).json({
+        success: false,
+        message: "Anda tidak dapat membuat return untuk toko lain"
+      });
+    }
 
     // Validasi input wajib
-    if (!tanggal || !users_id || !toko_id || !details || !Array.isArray(details)) {
+    if (!tanggal || !details || !Array.isArray(details)) {
       return res.status(400).json({
         success: false,
         message: "Tanggal, user, toko, dan detail produk wajib diisi"
@@ -29,20 +55,11 @@ exports.createReturn = async (req, res) => {
     }
 
     // Cek apakah toko exists
-    const tokoExists = await Toko.exists(toko_id);
+    const tokoExists = await Toko.exists(effectiveToko);
     if (!tokoExists) {
       return res.status(404).json({
         success: false,
         message: "Toko tidak ditemukan"
-      });
-    }
-
-    // Cek apakah user exists
-    const userExists = await User.exists(users_id);
-    if (!userExists) {
-      return res.status(404).json({
-        success: false,
-        message: "User tidak ditemukan"
       });
     }
 
@@ -67,7 +84,7 @@ exports.createReturn = async (req, res) => {
       }
 
       // Cek apakah produk milik toko yang sama
-      const produkToko = await Produk.belongsToToko(detail.produk_id, toko_id);
+      const produkToko = await Produk.belongsToToko(detail.produk_id, effectiveToko);
       if (!produkToko) {
         return res.status(400).json({
           success: false,
@@ -95,11 +112,11 @@ exports.createReturn = async (req, res) => {
     // Create return - TIDAK PERLU kirim total, akan dihitung otomatis
     // TIDAK PERLU kirim nama_produk, akan diambil otomatis dari database
     const returnId = await ReturnModel.create({
-      tanggal,
-      users_id: parseInt(users_id),
-      toko_id: parseInt(toko_id),
+      tanggal: normalizeReturnDate(tanggal),
+      users_id: req.user.id,
+      toko_id: parseInt(effectiveToko),
       keterangan: keterangan || null,
-      status: status || 'pending',
+      status: 'pending', // return baru selalu pending
       details: validatedDetails
     });
 
@@ -330,7 +347,8 @@ exports.getReturnByStatus = async (req, res) => {
 exports.updateStatus = async (req, res) => {
   try {
     const { id } = req.params;
-    const { status, admin_id } = req.body;
+    const { status } = req.body;
+    const adminId = req.user.id; // dari token, bukan dari body
 
     // Validasi status
     const validStatus = ['pending', 'approved', 'rejected', 'completed'];
@@ -353,27 +371,9 @@ exports.updateStatus = async (req, res) => {
     // Get current return untuk validasi
     const currentReturn = await ReturnModel.getById(id);
 
-    // Validasi: hanya admin yang bisa approve/reject/complete
-    if (status === 'approved' || status === 'rejected' || status === 'completed') {
-      if (!admin_id) {
-        return res.status(400).json({
-          success: false,
-          message: "admin_id wajib diisi untuk status approved/rejected/completed"
-        });
-      }
-
-      // Cek apakah admin exists
-      const adminExists = await User.exists(admin_id);
-      if (!adminExists) {
-        return res.status(404).json({
-          success: false,
-          message: "Admin tidak ditemukan"
-        });
-      }
-    }
-
-    // Update status (yang sekarang sudah include log mutasi stok)
-    const updated = await ReturnModel.updateStatus(id, status, admin_id);
+    // Otorisasi admin/owner sudah dijaga oleh requireRole di route.
+    // Update status (termasuk log mutasi stok)
+    const updated = await ReturnModel.updateStatus(id, status, adminId);
 
     if (!updated) {
       return res.status(400).json({
@@ -453,67 +453,71 @@ exports.updateReturn = async (req, res) => {
 
     // Ambil data return saat ini untuk mendapatkan toko_id
     const currentReturn = await ReturnModel.getById(id);
+    if (!currentReturn) {
+      return res.status(404).json({
+        success: false,
+        message: "Return tidak ditemukan"
+      });
+    }
 
-    // Validasi total harus sesuai dengan jumlah subtotal detail
+    // Hitung total dari harga di database, bukan dari input client
     let calculatedTotal = 0;
+    const formattedDetails = [];
+
     for (const detail of details) {
-      if (!detail.produk_id || !detail.nama_produk || !detail.harga_beli) {
+      if (!detail.produk_id) {
         return res.status(400).json({
           success: false,
-          message: "Setiap detail harus memiliki produk_id, nama_produk, dan harga_beli"
+          message: "Setiap detail harus memiliki produk_id"
         });
       }
 
-      // Cek apakah produk ada
-      const produkExists = await Produk.exists(detail.produk_id);
-      if (!produkExists) {
+      const produk = await Produk.getById(detail.produk_id);
+      if (!produk) {
         return res.status(404).json({
           success: false,
           message: `Produk dengan ID ${detail.produk_id} tidak ditemukan`
         });
       }
 
-      // Cek apakah produk milik toko yang sama
-      const produkToko = await Produk.belongsToToko(detail.produk_id, currentReturn.toko_id);
-      if (!produkToko) {
+      // Produk harus milik toko yang sama dengan return
+      if (String(produk.toko_id) !== String(currentReturn.toko_id)) {
         return res.status(400).json({
           success: false,
           message: `Produk dengan ID ${detail.produk_id} tidak termasuk dalam toko ${currentReturn.toko_id}`
         });
       }
 
-      const quantity = parseInt(detail.quantity) || 1;
-      const harga_beli = parseFloat(detail.harga_beli);
-
-      if (quantity <= 0) {
+      const quantity = parseInt(detail.quantity, 10);
+      if (!Number.isInteger(quantity) || quantity <= 0) {
         return res.status(400).json({
           success: false,
           message: "Quantity harus lebih dari 0"
         });
       }
 
-      if (harga_beli <= 0) {
+      const hargaBeli = Number(produk.harga_beli);
+      if (!Number.isFinite(hargaBeli) || hargaBeli <= 0) {
         return res.status(400).json({
           success: false,
-          message: "Harga beli harus lebih dari 0"
+          message: `Harga beli produk ${produk.nama_produk} tidak valid`
         });
       }
 
-      calculatedTotal += quantity * harga_beli;
-    }
+      calculatedTotal += quantity * hargaBeli;
 
-    // Format details
-    const formattedDetails = details.map(detail => ({
-      produk_id: parseInt(detail.produk_id),
-      nama_produk: detail.nama_produk,
-      quantity: parseInt(detail.quantity) || 1,
-      harga_beli: parseFloat(detail.harga_beli),
-      alasan_return: detail.alasan_return || null
-    }));
+      formattedDetails.push({
+        produk_id: parseInt(detail.produk_id),
+        nama_produk: produk.nama_produk,
+        quantity,
+        harga_beli: hargaBeli,
+        alasan_return: detail.alasan_return || null
+      });
+    }
 
     // Update return
     const updated = await ReturnModel.update(id, {
-      tanggal,
+      tanggal: normalizeReturnDate(tanggal),
       total: calculatedTotal,
       keterangan: keterangan || null,
       details: formattedDetails

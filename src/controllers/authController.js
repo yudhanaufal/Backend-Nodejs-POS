@@ -1,5 +1,6 @@
 const User = require('../models/Users');
 const jwt = require('jsonwebtoken');
+const { JWT_SECRET, JWT_EXPIRES_IN } = require('../config/auth');
 
 exports.login = async (req, res) => {
   try {
@@ -46,8 +47,8 @@ exports.login = async (req, res) => {
         role: user.role,
         toko_id: user.toko_id
       },
-      process.env.JWT_SECRET || 'your-secret-key',
-      { expiresIn: '7d' }
+      JWT_SECRET,
+      { expiresIn: JWT_EXPIRES_IN, algorithm: 'HS256' }
     );
     
     // Remove password from response

@@ -38,37 +38,30 @@ const Pembelian = {
         let produkId = detail.produk_id;
         
         if (produkId) {
-          // Cek apakah produk ada
+          // Produk wajib ada dan milik toko ini
           const [produk] = await connection.query(
-            `SELECT id, nama_produk, harga_beli, harga_jual, stok 
-             FROM produk 
-             WHERE id = ? AND toko_id = ?`,
+            `SELECT id, nama_produk, harga_beli, harga_jual, stok
+             FROM produk
+             WHERE id = ? AND toko_id = ? AND deleted_at IS NULL`,
             [produkId, pembelianData.toko_id]
           );
 
-          if (produk.length > 0) {
-            // Produk sudah ada, ambil harga_beli dari database
-            hargaBeliProduk = produk[0].harga_beli;
-            namaProduk = produk[0].nama_produk;
+          if (produk.length === 0) {
+            throw new Error(`Produk dengan ID ${produkId} tidak ditemukan di toko ini`);
           }
+
+          // Selalu pakai harga dari database; input client tidak menimpa harga katalog.
+          hargaBeliProduk = Number(produk[0].harga_beli);
+          namaProduk = produk[0].nama_produk;
         }
 
-        // 2. UPDATE HARGA DI PRODUK JIKA INPUT BERBEDA
-        if (produkId && detail.harga_beli && detail.harga_beli !== hargaBeliProduk) {
-      
-          await connection.query(
-            `UPDATE produk SET 
-              harga_beli = ?,
-              updated_at = NOW()
-             WHERE id = ? AND toko_id = ?`,
-            [detail.harga_beli, produkId, pembelianData.toko_id]
-          );
-          
-          hargaBeliProduk = detail.harga_beli;
+        const quantity = Number(detail.quantity);
+        if (!Number.isInteger(quantity) || quantity <= 0) {
+          throw new Error('Quantity pembelian harus bilangan bulat lebih dari 0');
         }
 
         // Hitung subtotal
-        const subtotal = hargaBeliProduk * (detail.quantity || 1);
+        const subtotal = hargaBeliProduk * quantity;
         calculatedTotal += subtotal;
 
         // 3. Insert detail pembelian
@@ -79,7 +72,7 @@ const Pembelian = {
           [
             namaProduk,
             hargaBeliProduk,
-            detail.quantity || 1,
+            quantity,
             subtotal,
             pembelianId,
             produkId || null
@@ -87,60 +80,39 @@ const Pembelian = {
         );
 
 
-        // 4. UPDATE ATAU CREATE PRODUK DAN STOK
+        // 4. UPDATE STOK PRODUK (hanya untuk produk yang sudah terdaftar)
         if (produkId) {
           const [produk] = await connection.query(
-            `SELECT id, stok, harga_jual FROM produk 
-             WHERE id = ? AND toko_id = ?`,
+            `SELECT id, stok, harga_jual FROM produk
+             WHERE id = ? AND toko_id = ? FOR UPDATE`,
             [produkId, pembelianData.toko_id]
           );
 
-          let stokSebelum = 0;
-          let stokSesudah = 0;
-          let hargaJualProduk = hargaBeliProduk * 1.3;
-
-          if (produk.length > 0) {
-            // Produk sudah ada, update stok
-            stokSebelum = produk[0].stok || 0;
-            stokSesudah = stokSebelum + (detail.quantity || 1);
-            hargaJualProduk = produk[0].harga_jual || hargaJualProduk;
-            
-            await connection.query(
-              `UPDATE produk SET 
-                stok = ?,
-                updated_at = NOW() 
-               WHERE id = ? AND toko_id = ?`,
-              [stokSesudah, produkId, pembelianData.toko_id]
-            );
-            
-          } else {
-            // Produk belum ada, insert baru
-            stokSesudah = detail.quantity || 1;
-            
-            await connection.query(
-              `INSERT INTO produk (nama_produk, harga_beli, harga_jual, stok, toko_id) 
-               VALUES (?, ?, ?, ?, ?)`,
-              [
-                namaProduk,
-                hargaBeliProduk,
-                hargaJualProduk,
-                stokSesudah,
-                pembelianData.toko_id
-              ]
-            );
-            
+          if (!produk[0]) {
+            throw new Error(`Produk dengan ID ${produkId} tidak ditemukan di toko ini`);
           }
+
+          const stokSebelum = Number(produk[0].stok) || 0;
+          const stokSesudah = stokSebelum + quantity;
+          const hargaJualProduk = produk[0].harga_jual || hargaBeliProduk * 1.3;
+
+          // Update stok atomik
+          await connection.query(
+            `UPDATE produk SET stok = stok + ?, updated_at = NOW()
+             WHERE id = ? AND toko_id = ?`,
+            [quantity, produkId, pembelianData.toko_id]
+          );
 
           // 5. Insert mutasi stok
           await connection.query(
-            `INSERT INTO mutasi_stok 
-             (produk_id, toko_id, quantity, stok_sebelum, stok_sesudah, 
-              tipe, sumber, ref_id, harga_beli, harga_jual, created_at) 
+            `INSERT INTO mutasi_stok
+             (produk_id, toko_id, quantity, stok_sebelum, stok_sesudah,
+              tipe, sumber, ref_id, harga_beli, harga_jual, created_at)
              VALUES (?, ?, ?, ?, ?, 'MASUK', 'PEMBELIAN', ?, ?, ?, NOW())`,
             [
               produkId,
               pembelianData.toko_id,
-              detail.quantity || 1,
+              quantity,
               stokSebelum,
               stokSesudah,
               pembelianId,
@@ -148,7 +120,6 @@ const Pembelian = {
               hargaJualProduk
             ]
           );
-          
         }
       }
 
@@ -462,14 +433,13 @@ async getPembelianByToko(tokoId, filters = {}) {
   async getAllToko() {
     try {
       const [toko] = await pool.query(`
-        SELECT 
+        SELECT
           id,
-          nama,
+          nama_toko,
           alamat,
-          created_at,
           (SELECT COUNT(*) FROM pembelian WHERE toko_id = toko.id) as total_pembelian
         FROM toko
-        ORDER BY nama
+        ORDER BY nama_toko
       `);
       return toko;
     } catch (error) {
@@ -609,8 +579,8 @@ async getPembelianByToko(tokoId, filters = {}) {
       await connection.beginTransaction();
 
       // 1. Get data pembelian
-      const [pembelian] = await pool.query(
-        `SELECT * FROM pembelian WHERE id = ?`,
+      const [pembelian] = await connection.query(
+        `SELECT * FROM pembelian WHERE id = ? FOR UPDATE`,
         [pembelianId]
       );
 
@@ -645,7 +615,7 @@ async getPembelianByToko(tokoId, filters = {}) {
         
         // Get semua detail pembelian
         const [details] = await connection.query(
-          `SELECT * FROM detail_pembelian WHERE pembelian_id = ?`,
+          `SELECT * FROM detail_pembelian WHERE pembelian_id = ? ORDER BY produk_id`,
           [pembelianId]
         );
 
@@ -653,7 +623,7 @@ async getPembelianByToko(tokoId, filters = {}) {
           if (detail.produk_id) {
             // Get stok saat ini
             const [produk] = await connection.query(
-              `SELECT stok, harga_jual FROM produk WHERE id = ? AND toko_id = ?`,
+              `SELECT stok, harga_jual FROM produk WHERE id = ? AND toko_id = ? FOR UPDATE`,
               [detail.produk_id, tokoId]
             );
 
@@ -666,14 +636,16 @@ async getPembelianByToko(tokoId, filters = {}) {
                 throw new Error(`Stok produk ${detail.nama_produk} tidak cukup untuk rollback. Stok: ${stokSebelum}, butuh: ${detail.quantity}`);
               }
 
-              // Update stok produk (kurangi)
-              await connection.query(
-                `UPDATE produk 
-                 SET stok = ?, 
-                     updated_at = NOW() 
-                 WHERE id = ? AND toko_id = ?`,
-                [stokSesudah, detail.produk_id, tokoId]
+              // Update stok produk secara atomik (kurangi)
+              const [rollbackStock] = await connection.query(
+                `UPDATE produk
+                 SET stok = stok - ?, updated_at = NOW()
+                 WHERE id = ? AND toko_id = ? AND stok >= ?`,
+                [detail.quantity, detail.produk_id, tokoId, detail.quantity]
               );
+              if (rollbackStock.affectedRows === 0) {
+                throw new Error(`Stok ${detail.nama_produk} berubah saat rollback`);
+              }
 
 
               // Buat mutasi stok KELUAR untuk cancel
@@ -703,14 +675,14 @@ async getPembelianByToko(tokoId, filters = {}) {
 
         
         const [details] = await connection.query(
-          `SELECT * FROM detail_pembelian WHERE pembelian_id = ?`,
+          `SELECT * FROM detail_pembelian WHERE pembelian_id = ? ORDER BY produk_id`,
           [pembelianId]
         );
 
         for (const detail of details) {
           if (detail.produk_id) {
             const [produk] = await connection.query(
-              `SELECT stok, harga_jual FROM produk WHERE id = ? AND toko_id = ?`,
+              `SELECT stok, harga_jual FROM produk WHERE id = ? AND toko_id = ? FOR UPDATE`,
               [detail.produk_id, tokoId]
             );
 
@@ -718,13 +690,12 @@ async getPembelianByToko(tokoId, filters = {}) {
               const stokSebelum = produk[0].stok;
               const stokSesudah = stokSebelum + detail.quantity;
 
-              // Update stok produk (tambah)
+              // Update stok produk secara atomik (tambah)
               await connection.query(
-                `UPDATE produk 
-                 SET stok = ?, 
-                     updated_at = NOW() 
+                `UPDATE produk
+                 SET stok = stok + ?, updated_at = NOW()
                  WHERE id = ? AND toko_id = ?`,
-                [stokSesudah, detail.produk_id, tokoId]
+                [detail.quantity, detail.produk_id, tokoId]
               );
 
               // Buat mutasi stok MASUK untuk restore
@@ -732,7 +703,7 @@ async getPembelianByToko(tokoId, filters = {}) {
                 `INSERT INTO mutasi_stok 
                  (produk_id, toko_id, quantity, stok_sebelum, stok_sesudah, 
                   tipe, sumber, ref_id, harga_beli, harga_jual, created_at) 
-                 VALUES (?, ?, ?, ?, ?, 'MASUK', 'RESTORE', ?, ?, ?, NOW())`,
+                 VALUES (?, ?, ?, ?, ?, 'MASUK', 'pembelian', ?, ?, ?, NOW())`,
                 [
                   detail.produk_id,
                   tokoId,
@@ -747,8 +718,8 @@ async getPembelianByToko(tokoId, filters = {}) {
 
               // Hapus mutasi cancel sebelumnya
               await connection.query(
-                `DELETE FROM mutasi_stok 
-                 WHERE ref_id = ? AND produk_id = ? AND sumber = 'CANCEL'`,
+                `DELETE FROM mutasi_stok
+                 WHERE ref_id = ? AND produk_id = ? AND sumber = 'cancel_pembelian'`,
                 [pembelianId, detail.produk_id]
               );
             }

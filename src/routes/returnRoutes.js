@@ -1,6 +1,11 @@
 const express = require('express');
 const router = express.Router();
 const returnController = require('../controllers/returnController');
+const ReturnModel = require('../models/Return');
+const User = require('../models/Users');
+const validate = require('../middleware/validate');
+const { requireRole } = require('../middleware/auth');
+const { createReturnSchema, updateReturnStatusSchema } = require('../validators/schemas');
 
 // GET all return
 router.get('/', returnController.getAllReturn);
@@ -21,13 +26,13 @@ router.get('/produk/:produk_id', returnController.getReturnByProduk);
 router.get('/summary/:toko_id', returnController.getSummary);
 
 // POST create return
-router.post('/', returnController.createReturn);
+router.post('/', validate(createReturnSchema), returnController.createReturn);
 
 // PUT update return
 router.put('/:id', returnController.updateReturn);
 
-// PATCH update status return
-router.patch('/:id/status', returnController.updateStatus);
+// PATCH update status return (approval hanya admin/owner)
+router.patch('/:id/status', requireRole('admin', 'owner'), validate(updateReturnStatusSchema), returnController.updateStatus);
 
 // DELETE return
 router.delete('/:id', returnController.deleteReturn);

@@ -1,6 +1,9 @@
 const express = require('express');
 const router = express.Router();
 const produkController = require('../controllers/produkController');
+const { requireRole } = require('../middleware/auth');
+
+const canManageProduk = requireRole('admin', 'owner', 'gudang');
 
 // GET all produk
 router.get('/', produkController.getAllProduk);
@@ -18,22 +21,22 @@ router.get('/toko/:toko_id', produkController.getProdukByToko);
 router.get('/:id', produkController.getProdukById);
 
 // POST create produk (dengan gambar)
-router.post('/', produkController.createProduk);
+router.post('/', canManageProduk, produkController.createProduk);
 
 // PUT update produk (dengan gambar)
-router.put('/:id', produkController.updateProduk);
+router.put('/:id', canManageProduk, produkController.updateProduk);
 
 // POST upload gambar untuk produk
-router.post('/:id/upload', produkController.uploadGambar);
+router.post('/:id/upload', canManageProduk, produkController.uploadGambar);
 
 // DELETE gambar produk
-router.delete('/:id/gambar', produkController.deleteGambar);
+router.delete('/:id/gambar', canManageProduk, produkController.deleteGambar);
 
 // PATCH update stok produk
-router.patch('/:id/stok', produkController.updateStok);
+router.patch('/:id/stok', canManageProduk, produkController.updateStok);
 
 // DELETE produk
-router.delete('/:id', produkController.deleteProduk);
+router.delete('/:id', requireRole('admin', 'owner'), produkController.deleteProduk);
 
 // GET mutasi produk
 router.get('/:produk_id/mutasi', produkController.getMutasiProduk);

@@ -310,8 +310,10 @@ class Setoran {
    * GET MONTHLY SUMMARY - Ringkasan bulanan
    */
   static async getMonthlySummary(tokoId, year, month) {
-    const startDate = `${year}-${month.toString().padStart(2, '0')}-01`;
-    const endDate = `${year}-${month.toString().padStart(2, '0')}-31`;
+    const monthNumber = parseInt(month, 10);
+    const startDate = `${year}-${String(monthNumber).padStart(2, '0')}-01`;
+    // Hari terakhir bulan yang benar (Feb 28/29, Apr 30, dst.)
+    const endDate = new Date(Date.UTC(Number(year), monthNumber, 0)).toISOString().slice(0, 10);
     
     const [[row]] = await db.query(
       `SELECT 

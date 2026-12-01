@@ -5,13 +5,38 @@ exports.createAbsensi = async (req, res) => {
   try {
     const { user_id, toko_id, jenis, tanggal } = req.body;
 
+    const canCrossToko = ['admin', 'owner'].includes(req.user.role);
+    const tokenToko = req.user.toko_id != null ? req.user.toko_id : null;
+    const effectiveToko = canCrossToko ? (toko_id || tokenToko) : tokenToko;
 
-    // req.file akan berisi data file jika ada upload dari multer
-    const foto = req.file ? req.file.filename : null;
+    if (!effectiveToko) {
+      return res.status(400).json({
+        success: false,
+        message: 'Toko absensi tidak dapat ditentukan'
+      });
+    }
+
+    if (!canCrossToko && String(toko_id) !== String(tokenToko)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Anda tidak dapat membuat absensi untuk toko lain'
+      });
+    }
+
+    // Kolom foto NOT NULL: absensi wajib menyertakan foto
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: 'Foto absensi wajib diupload (field: foto)'
+      });
+    }
+
+    const foto = req.file.filename;
 
     const result = await Absensi.createAbsensi({
-      user_id,
-      toko_id,
+      // Kasir hanya boleh membuat absensi untuk dirinya sendiri
+      user_id: canCrossToko && user_id ? user_id : req.user.id,
+      toko_id: effectiveToko,
       jenis,
       foto,
       tanggal
@@ -27,7 +52,19 @@ exports.createAbsensi = async (req, res) => {
 exports.getAbsensi = async (req, res) => {
   try {
     const { toko_id } = req.query; // Bisa kirim params toko_id di url (misal: /api/absensi?toko_id=1)
-    const result = await Absensi.getAbsensi(toko_id);
+
+    // Non-owner hanya boleh melihat absensi tokonya sendiri
+    if (req.user.role !== 'owner' && req.user.toko_id != null) {
+      if (toko_id && String(toko_id) !== String(req.user.toko_id)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Anda tidak dapat melihat absensi toko lain'
+        });
+      }
+    }
+
+    const scopedToko = req.user.role === 'owner' ? toko_id : (req.user.toko_id || toko_id);
+    const result = await Absensi.getAbsensi(scopedToko);
     res.status(200).json({ message: 'Success', data: result });
   } catch (error) {
     console.error('Error fetching absensi:', error);
@@ -44,6 +81,14 @@ exports.getAbsensiByUser = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: 'user_id wajib diisi'
+      });
+    }
+
+    if (!['admin', 'owner'].includes(req.user.role) &&
+        String(user_id) !== String(req.user.id)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Anda hanya dapat melihat absensi sendiri'
       });
     }
 
@@ -76,7 +121,7 @@ exports.getAbsensiByUser = async (req, res) => {
 
     return res.status(500).json({
       success: false,
-      message: error.message
+      message: 'Gagal mengambil data absensi'
     });
   }
 };
@@ -91,6 +136,14 @@ exports.getAbsensiByToko = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "ID toko tidak valid"
+      });
+    }
+
+    if (req.user.role !== 'owner' && req.user.toko_id != null &&
+        String(toko_id) !== String(req.user.toko_id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Anda tidak dapat melihat absensi toko lain"
       });
     }
 

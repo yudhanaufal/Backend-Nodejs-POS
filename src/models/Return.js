@@ -367,55 +367,54 @@ class ReturnModel {
 
       // 4. Handle stok berdasarkan perubahan status
       if (status === 'approved' && oldStatus !== 'approved') {
-        // Jika status berubah menjadi approved, TAMBAH stok produk
+        // Return disetujui: stok masuk kembali
         const [details] = await connection.query(
-          'SELECT * FROM detail_return WHERE return_id = ?',
+          'SELECT * FROM detail_return WHERE return_id = ? ORDER BY produk_id',
           [id]
         );
 
         for (const detail of details) {
-          // Get current stock and price before update
+          // Lock produk agar update stok tidak race dengan transaksi lain
           const [productRows] = await connection.query(
-            'SELECT stok, toko_id, harga_beli, harga_jual FROM produk WHERE id = ?',
+            'SELECT stok, toko_id, harga_beli, harga_jual FROM produk WHERE id = ? FOR UPDATE',
             [detail.produk_id]
           );
 
           if (productRows.length > 0) {
             const product = productRows[0];
-            const stokSebelum = product.stok;
-            const stokSesudah = stokSebelum - detail.quantity;
+            const quantity = Number(detail.quantity);
+            const stokSebelum = Number(product.stok);
+            const stokSesudah = stokSebelum + quantity;
 
-            // Update stock
             await connection.query(
-              `UPDATE produk SET stok = ? WHERE id = ?`,
-              [stokSesudah, detail.produk_id]
+              'UPDATE produk SET stok = stok + ? WHERE id = ?',
+              [quantity, detail.produk_id]
             );
 
-            // Insert into mutasi_stok dengan harga
             await connection.query(
               `INSERT INTO mutasi_stok (
-              produk_id, 
-              toko_id, 
-              quantity, 
+              produk_id,
+              toko_id,
+              quantity,
               harga_beli,
               harga_jual,
-              stok_sebelum, 
-              stok_sesudah, 
-              tipe, 
-              sumber, 
+              stok_sebelum,
+              stok_sesudah,
+              tipe,
+              sumber,
               ref_id,
               created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
               [
                 detail.produk_id,
                 product.toko_id,
-                detail.quantity,
-                product.harga_beli,    // harga_beli dari produk
-                product.harga_jual,    // harga_jual dari produk
+                quantity,
+                product.harga_beli,
+                product.harga_jual,
                 stokSebelum,
                 stokSesudah,
-                'KELUAR', // tipe: in (stok masuk)
-                'return', // sumber: return
+                'MASUK',
+                'return',
                 currentReturn.no_return || id,
               ]
             );
@@ -423,55 +422,61 @@ class ReturnModel {
         }
 
       } else if (status === 'rejected' && oldStatus === 'approved') {
-        // Jika status berubah dari approved ke rejected, KURANGI stok yang sudah ditambah
+        // Return yang sudah approved dibatalkan: stok yang pernah masuk harus keluar lagi
         const [details] = await connection.query(
-          'SELECT * FROM detail_return WHERE return_id = ?',
+          'SELECT * FROM detail_return WHERE return_id = ? ORDER BY produk_id',
           [id]
         );
 
         for (const detail of details) {
-          // Get current stock and price before update
           const [productRows] = await connection.query(
-            'SELECT stok, toko_id, harga_beli, harga_jual FROM produk WHERE id = ?',
+            'SELECT stok, toko_id, harga_beli, harga_jual FROM produk WHERE id = ? FOR UPDATE',
             [detail.produk_id]
           );
 
           if (productRows.length > 0) {
             const product = productRows[0];
-            const stokSebelum = product.stok;
-            const stokSesudah = stokSebelum - detail.quantity;
+            const quantity = Number(detail.quantity);
+            const stokSebelum = Number(product.stok);
 
-            // Update stock
-            await connection.query(
-              `UPDATE produk SET stok = ? WHERE id = ?`,
-              [stokSesudah, detail.produk_id]
+            if (stokSebelum < quantity) {
+              throw new Error(`Stok ${detail.nama_produk || detail.produk_id} tidak mencukupi untuk membatalkan return`);
+            }
+
+            const stokSesudah = stokSebelum - quantity;
+
+            const [updateResult] = await connection.query(
+              'UPDATE produk SET stok = stok - ? WHERE id = ? AND stok >= ?',
+              [quantity, detail.produk_id, quantity]
             );
+            if (updateResult.affectedRows === 0) {
+              throw new Error(`Stok ${detail.nama_produk || detail.produk_id} berubah, silakan ulangi`);
+            }
 
-            // Insert into mutasi_stok dengan harga
             await connection.query(
               `INSERT INTO mutasi_stok (
-              produk_id, 
-              toko_id, 
-              quantity, 
+              produk_id,
+              toko_id,
+              quantity,
               harga_beli,
               harga_jual,
-              stok_sebelum, 
-              stok_sesudah, 
-              tipe, 
-              sumber, 
+              stok_sebelum,
+              stok_sesudah,
+              tipe,
+              sumber,
               ref_id,
               created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
               [
                 detail.produk_id,
                 product.toko_id,
-                detail.quantity,
-                product.harga_beli,    // harga_beli dari produk
-                product.harga_jual,    // harga_jual dari produk
+                quantity,
+                product.harga_beli,
+                product.harga_jual,
                 stokSebelum,
                 stokSesudah,
-                'MASUK', // tipe: out (stok keluar)
-                'return_reversal', // sumber: pembatalan return
+                'KELUAR',
+                'return',
                 currentReturn.no_return || id,
               ]
             );
@@ -479,55 +484,61 @@ class ReturnModel {
         }
 
       } else if (status === 'pending' && oldStatus === 'approved') {
-        // Jika status berubah dari approved ke pending, KURANGI stok yang sudah ditambah
+        // Approved dikembalikan ke pending: batalkan stok yang pernah masuk
         const [details] = await connection.query(
-          'SELECT * FROM detail_return WHERE return_id = ?',
+          'SELECT * FROM detail_return WHERE return_id = ? ORDER BY produk_id',
           [id]
         );
 
         for (const detail of details) {
-          // Get current stock and price before update
           const [productRows] = await connection.query(
-            'SELECT stok, toko_id, harga_beli, harga_jual FROM produk WHERE id = ?',
+            'SELECT stok, toko_id, harga_beli, harga_jual FROM produk WHERE id = ? FOR UPDATE',
             [detail.produk_id]
           );
 
           if (productRows.length > 0) {
             const product = productRows[0];
-            const stokSebelum = product.stok;
-            const stokSesudah = stokSebelum - detail.quantity;
+            const quantity = Number(detail.quantity);
+            const stokSebelum = Number(product.stok);
 
-            // Update stock
-            await connection.query(
-              `UPDATE produk SET stok = ? WHERE id = ?`,
-              [stokSesudah, detail.produk_id]
+            if (stokSebelum < quantity) {
+              throw new Error(`Stok ${detail.nama_produk || detail.produk_id} tidak mencukupi untuk membatalkan return`);
+            }
+
+            const stokSesudah = stokSebelum - quantity;
+
+            const [updateResult] = await connection.query(
+              'UPDATE produk SET stok = stok - ? WHERE id = ? AND stok >= ?',
+              [quantity, detail.produk_id, quantity]
             );
+            if (updateResult.affectedRows === 0) {
+              throw new Error(`Stok ${detail.nama_produk || detail.produk_id} berubah, silakan ulangi`);
+            }
 
-            // Insert into mutasi_stok dengan harga
             await connection.query(
               `INSERT INTO mutasi_stok (
-              produk_id, 
-              toko_id, 
-              quantity, 
+              produk_id,
+              toko_id,
+              quantity,
               harga_beli,
               harga_jual,
-              stok_sebelum, 
-              stok_sesudah, 
-              tipe, 
-              sumber, 
+              stok_sebelum,
+              stok_sesudah,
+              tipe,
+              sumber,
               ref_id,
               created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
               [
                 detail.produk_id,
                 product.toko_id,
-                detail.quantity,
-                product.harga_beli,    // harga_beli dari produk
-                product.harga_jual,    // harga_jual dari produk
+                quantity,
+                product.harga_beli,
+                product.harga_jual,
                 stokSebelum,
                 stokSesudah,
-                'MASUK', // tipe: out (stok keluar)
-                'return_reversal', // sumber: pembatalan return
+                'KELUAR',
+                'return',
                 currentReturn.no_return || id,
               ]
             );

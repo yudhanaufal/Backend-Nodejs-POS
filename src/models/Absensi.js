@@ -1,6 +1,26 @@
 const db = require('../config/Connection');
 const path = require('path');
 const fs = require('fs');
+
+/**
+ * Kolom `tanggal` disimpan sebagai varchar DD-MM-YYYY.
+ * Terima juga input ISO (YYYY-MM-DD) agar filter STR_TO_DATE tetap konsisten.
+ */
+const normalizeTanggal = (value) => {
+  if (!value) {
+    const now = new Date();
+    const dd = String(now.getDate()).padStart(2, '0');
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    return `${dd}-${mm}-${now.getFullYear()}`;
+  }
+
+  const raw = String(value).trim();
+  const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[3]}-${iso[2]}-${iso[1]}`;
+
+  return raw;
+};
+
 class Absensi {
   static async createAbsensi(data) {
     const { user_id, toko_id, jenis, foto, tanggal } = data;
@@ -23,7 +43,8 @@ class Absensi {
       }
     }
 
-    const params = [nama_lengkap, user_id, toko_id, nama_toko, jenis, foto, tanggal].map(v => v === undefined ? null : v);
+    const tanggalDb = normalizeTanggal(tanggal);
+    const params = [nama_lengkap, user_id, toko_id, nama_toko, jenis, foto, tanggalDb].map(v => v === undefined ? null : v);
 
     const [result] = await db.query(
       'INSERT INTO absensi (nama_lengkap, user_id, toko_id, nama_toko, jenis, foto, tanggal) VALUES (?, ?, ?, ?, ?, ?, ?)',

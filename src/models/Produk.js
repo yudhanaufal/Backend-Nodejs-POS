@@ -151,22 +151,22 @@ class Produk {
       throw new Error(uniqueness.message);
     }
 
-    // Jika ada gambar baru dan ingin hapus gambar lama
-    if (gambar !== undefined) {
-      // Hapus gambar lama jika ada
-      const oldProduk = await this.getById(id);
-      if (oldProduk && oldProduk.gambar) {
-        this.deleteImage(oldProduk.gambar);
-      }
-    }
+    // Ambil data lama untuk membandingkan gambar sebelum update
+    const oldProduk = gambar !== undefined ? await this.getById(id) : null;
 
     const [result] = await db.query(
-      `UPDATE produk 
-       SET nama_produk = ?, barcode = ?, harga_beli = ?, harga_jual = ?, 
+      `UPDATE produk
+       SET nama_produk = ?, barcode = ?, harga_beli = ?, harga_jual = ?,
            stok = ?, gambar = ?, toko_id = ?, updated_at = CURRENT_TIMESTAMP
        WHERE id = ? AND deleted_at IS NULL`,
       [nama_produk, barcode, harga_beli, harga_jual, stok, gambar || null, toko_id, id]
     );
+
+    // Hapus file lama hanya jika gambar benar-benar berubah dan update berhasil.
+    // Jika gambar dipertahankan (nama file sama), file tidak boleh dihapus.
+    if (result.affectedRows > 0 && oldProduk && oldProduk.gambar && oldProduk.gambar !== gambar) {
+      this.deleteImage(oldProduk.gambar);
+    }
 
     return result.affectedRows > 0;
   }

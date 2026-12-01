@@ -22,20 +22,19 @@ class Member {
    */
   static async getAll(page = 1, limit = 10, filters = {}) {
     const offset = (page - 1) * limit;
-    let whereClause = '';
+    // Member yang sudah di-soft-delete tidak boleh muncul di list
+    let whereClause = 'WHERE m.deleted_at IS NULL';
     const params = [];
 
     // Filter by toko_id jika ada
     if (filters.toko_id) {
-      whereClause = 'WHERE m.toko_id = ?';
+      whereClause += ' AND m.toko_id = ?';
       params.push(filters.toko_id);
     }
 
     // Filter by nama_member atau no_tlp jika ada (search)
     if (filters.search) {
-      whereClause = whereClause
-        ? `${whereClause} AND (m.nama_member LIKE ? OR m.no_tlp LIKE ?)`
-        : 'WHERE (m.nama_member LIKE ? OR m.no_tlp LIKE ?)';
+      whereClause += ' AND (m.nama_member LIKE ? OR m.no_tlp LIKE ?)';
       params.push(`%${filters.search}%`, `%${filters.search}%`);
     }
 
@@ -79,7 +78,7 @@ class Member {
          t.alamat as toko_alamat
        FROM member m
        LEFT JOIN toko t ON m.toko_id = t.id
-       WHERE m.id = ?`,
+       WHERE m.id = ? AND m.deleted_at IS NULL`,
       [id]
     );
 
@@ -101,7 +100,7 @@ class Member {
     );
 
     const [[{ total }]] = await db.query(
-      `SELECT COUNT(*) as total FROM member WHERE toko_id = ?`,
+      `SELECT COUNT(*) as total FROM member WHERE toko_id = ? AND deleted_at IS NULL`,
       [tokoId]
     );
 
@@ -120,7 +119,7 @@ class Member {
    * READ - Get member by nomor telepon
    */
   static async getByTelepon(no_tlp, tokoId = null) {
-    let query = 'SELECT * FROM member WHERE no_tlp = ?';
+    let query = 'SELECT * FROM member WHERE no_tlp = ? AND deleted_at IS NULL';
     const params = [no_tlp];
 
     if (tokoId) {
@@ -140,9 +139,9 @@ class Member {
 
     const [result] = await db.query(
       `UPDATE member 
-       SET nama_member = ?, no_tlp = ?, alamat = ?, sales_id = ?, 
+       SET nama_member = ?, no_tlp = ?, alamat = ?, sales_id = ?,
            toko_id = ?, updated_at = CURRENT_TIMESTAMP
-       WHERE id = ?`,
+       WHERE id = ? AND deleted_at IS NULL`,
       [nama_member, no_tlp, alamat || null, sales_id || null, toko_id, id]
     );
 
@@ -166,8 +165,9 @@ class Member {
    */
   static async search(keyword, tokoId = null) {
     const searchTerm = `%${keyword}%`;
-    let query = `SELECT * FROM member 
-                 WHERE (nama_member LIKE ? OR no_tlp LIKE ? OR alamat LIKE ?)`;
+    let query = `SELECT * FROM member
+                 WHERE deleted_at IS NULL
+                   AND (nama_member LIKE ? OR no_tlp LIKE ? OR alamat LIKE ?)`;
     const params = [searchTerm, searchTerm, searchTerm];
 
     if (tokoId) {
@@ -186,7 +186,7 @@ class Member {
    */
   static async exists(id) {
     const [rows] = await db.query(
-      'SELECT 1 FROM member WHERE id = ? LIMIT 1',
+      'SELECT 1 FROM member WHERE id = ? AND deleted_at IS NULL LIMIT 1',
       [id]
     );
 
@@ -197,7 +197,7 @@ class Member {
    * CHECK TELEPON - Cek apakah nomor telepon sudah terdaftar
    */
   static async teleponExists(no_tlp, excludeId = null) {
-    let query = 'SELECT 1 FROM member WHERE no_tlp = ?';
+    let query = 'SELECT 1 FROM member WHERE no_tlp = ? AND deleted_at IS NULL';
     const params = [no_tlp];
 
     if (excludeId) {
@@ -216,7 +216,7 @@ class Member {
    */
   static async countByToko(tokoId) {
     const [[{ total }]] = await db.query(
-      'SELECT COUNT(*) as total FROM member WHERE toko_id = ?',
+      'SELECT COUNT(*) as total FROM member WHERE toko_id = ? AND deleted_at IS NULL',
       [tokoId]
     );
 

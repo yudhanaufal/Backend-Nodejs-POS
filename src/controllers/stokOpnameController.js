@@ -1,5 +1,6 @@
 const StokOpname = require('../models/StockOpname');
 const db = require('../config/Connection');
+const { publicMessage } = require('../utils/errors');
 
 // =========================
 // CREATE STOK OPNAME (TAHAP 1: PILIH PRODUK)
@@ -10,10 +11,29 @@ exports.createStokOpname = async (req, res) => {
   try {
     await conn.beginTransaction();
 
-    const { tanggal, jenis, toko_id, users_id, produk_list } = req.body;
+    const { tanggal, jenis, toko_id, produk_list } = req.body;
+
+    // Identitas dari token; toko mengikuti token kecuali admin/owner
+    const canCrossToko = ['admin', 'owner'].includes(req.user.role);
+    const tokenToko = req.user.toko_id != null ? req.user.toko_id : null;
+    const effectiveToko = canCrossToko ? (toko_id || tokenToko) : tokenToko;
+
+    if (!effectiveToko) {
+      return res.status(400).json({
+        success: false,
+        message: 'Toko stok opname tidak dapat ditentukan'
+      });
+    }
+
+    if (!canCrossToko && String(toko_id) !== String(tokenToko)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Anda tidak dapat membuat stok opname untuk toko lain'
+      });
+    }
 
     // Validasi input
-    if (!tanggal || !jenis || !toko_id || !users_id) {
+    if (!tanggal || !jenis) {
       return res.status(400).json({
         success: false,
         message: 'Tanggal, jenis, toko_id, dan users_id wajib diisi'
@@ -31,8 +51,8 @@ exports.createStokOpname = async (req, res) => {
     const stokOpnameId = await StokOpname.createWithDetails(conn, {
       tanggal,
       jenis,
-      toko_id,
-      users_id,
+      toko_id: effectiveToko,
+      users_id: req.user.id,
       produk_list
     });
 
@@ -53,9 +73,11 @@ exports.createStokOpname = async (req, res) => {
 
     res.status(500).json({
       success: false,
-      message: error.message || 'Gagal membuat stok opname'
+      message: publicMessage(error, 'Gagal membuat stok opname')
     });
   } finally {
+    // Pastikan transaksi yang masih terbuka (mis. early return validasi) di-rollback
+    try { await conn.rollback(); } catch (e) { /* no-op jika sudah commit */ }
     conn.release();
   }
 };
@@ -80,11 +102,13 @@ exports.updateStokAsli = async (req, res) => {
       });
     }
 
+    const expectedToko = req.user.role === 'owner' ? null : (req.user.toko_id || null);
+
     // Update stok asli pada detail
     const result = await StokOpname.updateStokAsli(conn, {
       id: parseInt(id),
       stok_asli: parseFloat(stok_asli)
-    });
+    }, expectedToko);
 
     await conn.commit();
 
@@ -113,9 +137,11 @@ exports.updateStokAsli = async (req, res) => {
     console.error('Update Stok Asli Error:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Gagal memperbarui stok asli'
+      message: publicMessage(error, 'Gagal memperbarui stok asli')
     });
   } finally {
+    // Pastikan transaksi yang masih terbuka (mis. early return validasi) di-rollback
+    try { await conn.rollback(); } catch (e) { /* no-op jika sudah commit */ }
     conn.release();
   }
 };
@@ -150,11 +176,14 @@ exports.batchUpdateStokAsli = async (req, res) => {
       }
     }
 
+    const expectedToko = req.user.role === 'owner' ? null : (req.user.toko_id || null);
+
     // Update batch
     const results = await StokOpname.batchUpdateStokAsli(
-      conn, 
-      parseInt(stok_opname_id), 
-      updates
+      conn,
+      parseInt(stok_opname_id),
+      updates,
+      expectedToko
     );
 
     await conn.commit();
@@ -183,9 +212,11 @@ exports.batchUpdateStokAsli = async (req, res) => {
     console.error('Batch Update Error:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Gagal update batch stok asli'
+      message: publicMessage(error, 'Gagal update batch stok asli')
     });
   } finally {
+    // Pastikan transaksi yang masih terbuka (mis. early return validasi) di-rollback
+    try { await conn.rollback(); } catch (e) { /* no-op jika sudah commit */ }
     conn.release();
   }
 };
@@ -232,9 +263,11 @@ exports.addProduct = async (req, res) => {
     console.error('Add Product Error:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Gagal menambahkan produk'
+      message: publicMessage(error, 'Gagal menambahkan produk')
     });
   } finally {
+    // Pastikan transaksi yang masih terbuka (mis. early return validasi) di-rollback
+    try { await conn.rollback(); } catch (e) { /* no-op jika sudah commit */ }
     conn.release();
   }
 };
@@ -269,9 +302,11 @@ exports.removeProduct = async (req, res) => {
     console.error('Remove Product Error:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Gagal menghapus produk'
+      message: publicMessage(error, 'Gagal menghapus produk')
     });
   } finally {
+    // Pastikan transaksi yang masih terbuka (mis. early return validasi) di-rollback
+    try { await conn.rollback(); } catch (e) { /* no-op jika sudah commit */ }
     conn.release();
   }
 };
@@ -362,7 +397,7 @@ exports.getByToko = async (req, res) => {
     console.error('Get By Toko Error:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Gagal mengambil data stok opname'
+      message: publicMessage(error, 'Gagal mengambil data stok opname')
     });
   }
 };
@@ -378,6 +413,33 @@ exports.deleteStokOpname = async (req, res) => {
     await conn.beginTransaction();
 
     const { id } = req.params;
+
+    const [[stokOpname]] = await conn.query(
+      'SELECT id, toko_id, status FROM stok_opname WHERE id = ? FOR UPDATE',
+      [parseInt(id)]
+    );
+
+    if (!stokOpname) {
+      return res.status(404).json({
+        success: false,
+        message: 'Stok opname tidak ditemukan'
+      });
+    }
+
+    const expectedToko = req.user.role === 'owner' ? null : (req.user.toko_id || null);
+    if (expectedToko && String(stokOpname.toko_id) !== String(expectedToko)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Anda tidak dapat menghapus stok opname toko lain'
+      });
+    }
+
+    if (stokOpname.status !== 'draft') {
+      return res.status(400).json({
+        success: false,
+        message: 'Hanya stok opname berstatus draft yang dapat dihapus'
+      });
+    }
 
     // Hapus stok opname
     const deleted = await StokOpname.delete(conn, parseInt(id));
@@ -401,9 +463,11 @@ exports.deleteStokOpname = async (req, res) => {
     console.error('Delete Stok Opname Error:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Gagal menghapus stok opname'
+      message: publicMessage(error, 'Gagal menghapus stok opname')
     });
   } finally {
+    // Pastikan transaksi yang masih terbuka (mis. early return validasi) di-rollback
+    try { await conn.rollback(); } catch (e) { /* no-op jika sudah commit */ }
     conn.release();
   }
 };

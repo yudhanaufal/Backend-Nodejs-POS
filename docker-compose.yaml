@@ -12,11 +12,15 @@ services:
       - "3000:3000"
     environment:
       - NODE_ENV=production
+      - PORT=3000
       - DB_HOST=db
       - DB_USER=root
-      - DB_PASSWORD=root
+      - DB_PASSWORD=${DB_PASSWORD:-root}
       - DB_NAME=pos
       - DB_PORT=3306
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET wajib di-set di environment}
+      - JWT_EXPIRES_IN=${JWT_EXPIRES_IN:-12h}
+      - CORS_ORIGINS=${CORS_ORIGINS:-}
     depends_on:
       - db
 
@@ -26,9 +30,9 @@ services:
     container_name: mysql_pos_db
     restart: always
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     environment:
-      MYSQL_ROOT_PASSWORD: root
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-root}
       MYSQL_DATABASE: pos
     volumes:
       - mysql_pos_data:/var/lib/mysql
@@ -39,7 +43,7 @@ services:
     container_name: adminer_pos
     restart: always
     ports:
-      - "8085:8080"
+      - "127.0.0.1:8085:8080"
     depends_on:
       - db
 

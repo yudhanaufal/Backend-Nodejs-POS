@@ -1,26 +1,31 @@
 const express = require('express');
 const router = express.Router();
 const userController = require('../controllers/userController');
+const authMiddleware = require('../middleware/auth');
+const validate = require('../middleware/validate');
+const { createUserSchema, updateUserSchema, updatePasswordSchema } = require('../validators/schemas');
 
-// GET all users
-router.get('/', userController.getAllUsers);
+const { requireRole } = authMiddleware;
 
-// GET user by ID
+// GET all users (admin/owner)
+router.get('/', requireRole('admin', 'owner'), userController.getAllUsers);
+
+// GET users by toko_id (admin/owner)
+router.get('/toko/:toko_id', requireRole('admin', 'owner'), userController.getUsersByToko);
+
+// GET user by ID (self atau admin/owner; dicek di controller)
 router.get('/:id', userController.getUserById);
 
-// GET users by toko_id
-router.get('/toko/:toko_id', userController.getUsersByToko);
+// POST create user (admin/owner)
+router.post('/', requireRole('admin', 'owner'), validate(createUserSchema), userController.createUser);
 
-// POST create user
-router.post('/', userController.createUser);
+// PUT update user (self-service terbatas atau admin/owner; dicek di controller)
+router.put('/:id', validate(updateUserSchema), userController.updateUser);
 
-// PUT update user
-router.put('/:id', userController.updateUser);
+// PUT update password (self wajib current_password; admin/owner boleh reset)
+router.put('/:id/password', validate(updatePasswordSchema), userController.updatePassword);
 
-// PUT update password
-router.put('/:id/password', userController.updatePassword);
-
-// DELETE user
-router.delete('/:id', userController.deleteUser);
+// DELETE user (admin/owner)
+router.delete('/:id', requireRole('admin', 'owner'), userController.deleteUser);
 
 module.exports = router;

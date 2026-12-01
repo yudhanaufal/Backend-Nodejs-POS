@@ -85,15 +85,16 @@ class StokOpname {
   // =========================
   // UPDATE STOK ASLI PADA DETAIL
   // =========================
-  static async updateStokAsli(conn, data) {
+  static async updateStokAsli(conn, data, expectedToko = null) {
     const { id, stok_asli } = data;
-    
+
     // 1. Ambil data detail yang akan diupdate
     const [detailRows] = await conn.query(`
-      SELECT 
+      SELECT
         d.*,
         so.toko_id,
-        so.users_id
+        so.users_id,
+        so.status
       FROM detail_stok_opname d
       JOIN stok_opname so ON so.id = d.stok_opname_id
       WHERE d.id = ?
@@ -102,8 +103,18 @@ class StokOpname {
     if (!detailRows || detailRows.length === 0) {
       throw new Error('Detail stok opname tidak ditemukan');
     }
-    
+
     const detail = detailRows[0];
+
+    // Hanya boleh diubah selama stok opname belum selesai
+    if (!['draft', 'pending'].includes(detail.status)) {
+      throw new Error('Stok opname sudah selesai dan tidak dapat diubah');
+    }
+
+    // Isolasi tenant: non-owner hanya boleh mengubah stok opname tokonya sendiri
+    if (expectedToko && String(detail.toko_id) !== String(expectedToko)) {
+      throw new Error('Akses ditolak. Stok opname ini bukan milik toko Anda');
+    }
 
     // 2. Hitung selisih (stok_asli - stok_data)
     const selisih = stok_asli - detail.stok_data;
@@ -123,33 +134,46 @@ class StokOpname {
     if (selisih !== 0) {
       const tipe = selisih > 0 ? 'MASUK' : 'KELUAR';
       
-      // Ambil harga_jual dari produk
+      // Lock produk & ambil harga_jual + stok terkini
       const [[produk]] = await conn.query(
-        `SELECT harga_jual FROM produk WHERE id = ?`,
+        `SELECT harga_jual, stok FROM produk WHERE id = ? FOR UPDATE`,
         [detail.produk_id]
       );
 
+      if (!produk) {
+        throw new Error(`Produk dengan ID ${detail.produk_id} tidak ditemukan`);
+      }
+
+      const stokSebelum = Number(produk.stok);
+      // Terapkan selisih ke stok terkini (bukan menimpa absolut) agar
+      // penjualan yang terjadi setelah snapshot tidak ikut terhapus.
+      const stokSesudah = stokSebelum + Number(selisih);
+
+      if (stokSesudah < 0) {
+        throw new Error(`Stok produk ${detail.produk_id} tidak boleh negatif`);
+      }
+
       // 6. Buat mutasi stok
       await conn.query(`
-        INSERT INTO mutasi_stok 
+        INSERT INTO mutasi_stok
         (produk_id, toko_id, quantity, stok_sebelum, stok_sesudah, tipe, sumber, ref_id, harga_beli, harga_jual, created_at)
         VALUES (?, ?, ?, ?, ?, ?, 'stock_opname', ?, ?, ?, NOW())
       `, [
         detail.produk_id,
         detail.toko_id,
         Math.abs(selisih),
-        detail.stok_data,
-        stok_asli,
+        stokSebelum,
+        stokSesudah,
         tipe,
         detail.stok_opname_id,
         detail.harga_beli,
         produk.harga_jual || 0
       ]);
 
-      // 7. Update stok produk di tabel produk
+      // 7. Update stok produk secara atomik (tambah/kurangi selisih)
       await conn.query(
-        `UPDATE produk SET stok = ? WHERE id = ?`,
-        [stok_asli, detail.produk_id]
+        `UPDATE produk SET stok = stok + ? WHERE id = ?`,
+        [Number(selisih), detail.produk_id]
       );
     }
 
@@ -192,25 +216,11 @@ class StokOpname {
 
     const statusCheck = statusRows[0];
     
-    // Tentukan status
+    // Hanya approved jika SEMUA detail sudah diisi; selain itu tetap draft.
     let status = 'draft';
-    if (statusCheck.total_detail > 0) {
-      if (statusCheck.belum_diisi === 0) {
-        // Semua sudah diisi, cek apakah ada selisih
-        if (totals.totalselisih === 0) {
-          // Tidak ada selisih, langsung approved
-          status = 'approved';
-        } else if (totals.totalselisih < 0) {
-          // Ada selisih negatif (rugi), perlu review
-          status = 'approved'; // atau 'rejected' tergantung kebijakan
-        } else {
-          // Ada selisih positif (kelebihan)
-          status = 'approved';
-        }
-      } else if (statusCheck.belum_diisi < statusCheck.total_detail) {
-        // Sebagian sudah diisi
-        status = 'approved';
-      }
+    if (Number(statusCheck.total_detail) > 0 &&
+        Number(statusCheck.belum_diisi) === 0) {
+      status = 'approved';
     }
 
     // 3. Update header
@@ -317,15 +327,15 @@ class StokOpname {
   // =========================
   // BATCH UPDATE STOK ASLI
   // =========================
-  static async batchUpdateStokAsli(conn, stok_opname_id, updates) {
+  static async batchUpdateStokAsli(conn, stok_opname_id, updates, expectedToko = null) {
     const results = [];
-    
+
     for (const update of updates) {
       try {
         const result = await this.updateStokAsli(conn, {
           id: update.detail_id,
           stok_asli: update.stok_asli
-        });
+        }, expectedToko);
         results.push({
           success: true,
           ...result

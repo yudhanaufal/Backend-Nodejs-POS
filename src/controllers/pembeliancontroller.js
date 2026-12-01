@@ -1,4 +1,6 @@
 const pembelianModel = require('../models/Pembelian');
+const db = require('../config/Connection');
+const { isBusinessError } = require('../utils/errors');
 
 const pembeliancontroller = {
   // ============================================
@@ -16,13 +18,27 @@ const pembeliancontroller = {
         });
       }
 
-      // Validasi required fields
-      if (!pembelian.users_id || !pembelian.toko_id) {
+      // Identitas diambil dari token; toko mengikuti token kecuali admin/owner
+      const canCrossToko = ['admin', 'owner'].includes(req.user.role);
+      const tokenToko = req.user.toko_id != null ? req.user.toko_id : null;
+      const effectiveToko = canCrossToko ? (pembelian.toko_id || tokenToko) : tokenToko;
+
+      if (!effectiveToko) {
         return res.status(400).json({
           success: false,
-          message: 'users_id dan toko_id harus diisi'
+          message: 'Toko pembelian tidak dapat ditentukan'
         });
       }
+
+      if (!canCrossToko && String(pembelian.toko_id) !== String(tokenToko)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Anda tidak dapat membuat pembelian untuk toko lain'
+        });
+      }
+
+      pembelian.users_id = req.user.id;
+      pembelian.toko_id = effectiveToko;
 
       // Hitung total jika tidak diisi
       if (!pembelian.total) {
@@ -38,9 +54,10 @@ const pembeliancontroller = {
       });
     } catch (error) {
       console.error('Error createPembelian:', error);
-      res.status(500).json({
+      const business = isBusinessError(error);
+      res.status(business ? 400 : 500).json({
         success: false,
-        message: 'Gagal membuat pembelian',
+        message: business ? error.message : 'Gagal membuat pembelian',
         error: process.env.NODE_ENV === 'development' ? error.message : undefined
       });
     }
@@ -74,7 +91,7 @@ const pembeliancontroller = {
       const { id } = req.params;
       const pembelian = await pembelianModel.getPembelianById(id);
 
-      if (!pembelian) {
+      if (!pembelian || (Array.isArray(pembelian) && pembelian.length === 0)) {
         return res.status(404).json({
           success: false,
           message: 'Pembelian tidak ditemukan'
@@ -429,7 +446,7 @@ async updateStatusPembelian(req, res) {
   async healthCheck(req, res) {
     try {
       // Test database connection
-      const [result] = await pool.query('SELECT 1 as status');
+      const [result] = await db.query('SELECT 1 as status');
       
       res.json({
         success: true,
@@ -440,8 +457,7 @@ async updateStatusPembelian(req, res) {
     } catch (error) {
       res.status(500).json({
         success: false,
-        message: 'Database connection error',
-        error: error.message
+        message: 'Database connection error'
       });
     }
   }

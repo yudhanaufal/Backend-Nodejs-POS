@@ -1,34 +1,56 @@
 const db = require('../config/Connection');
 
 class Transaksi {
-    static async generateInvoice(toko_id) {
-        const date = new Date();
-        const ymd = date.toLocaleDateString('sv-SE').replace(/-/g, '');
-        
-        // Hitung hanya transaksi milik toko_id tertentu di hari ini
-        const [rows] = await db.query(
-            "SELECT COUNT(*) as total FROM transaksi WHERE toko_id = ? AND DATE(Tanggal) = CURDATE()",
+    /**
+     * Generate nomor invoice di dalam transaksi pemanggil.
+     * Pemanggil wajib sudah mengunci row toko (SELECT ... FOR UPDATE)
+     * agar dua checkout bersamaan tidak mendapat nomor yang sama.
+     */
+    static async generateInvoice(toko_id, connection = db) {
+        const [[{ ymd }]] = await connection.query(
+            "SELECT DATE_FORMAT(CURDATE(), '%Y%m%d') AS ymd"
+        );
+
+        // Ambil invoice terakhir hari ini (bukan COUNT) agar tetap unik
+        // meskipun ada transaksi yang dibatalkan.
+        const [rows] = await connection.query(
+            "SELECT Invoice FROM transaksi WHERE toko_id = ? AND DATE(Tanggal) = CURDATE() ORDER BY id DESC LIMIT 1",
             [toko_id]
         );
 
-        const nextNumber = (rows[0].total + 1).toString().padStart(3, '0');
-        
-        // Format: INV/T1/20260130/001 (T1 adalah contoh kode toko)
-        return `INV/T${toko_id}/${ymd}/${nextNumber}`;
+        let nextNumber = 1;
+        if (rows[0] && rows[0].Invoice) {
+            const parts = String(rows[0].Invoice).split('/');
+            const lastNumber = parseInt(parts[parts.length - 1], 10);
+            if (Number.isFinite(lastNumber)) nextNumber = lastNumber + 1;
+        }
+
+        // Format: INV/T1/20260130/001
+        return `INV/T${toko_id}/${ymd}/${String(nextNumber).padStart(3, '0')}`;
     }
 
    static async create(data) {
-    const { items, member_id, user_id, bayar, metode, toko_id, status } = data;
+    const { items, member_id, user_id, bayar, metode, toko_id } = data;
     const connection = await db.getConnection();
     await connection.beginTransaction();
 
     try {
-        // 1. Ambil Data Toko (Tambahan baru)
+        if (!Array.isArray(items) || items.length === 0) {
+            throw new Error('Minimal satu item transaksi harus diisi');
+        }
+
+        const bayarNum = Number(bayar);
+        if (!Number.isFinite(bayarNum) || bayarNum < 0) {
+            throw new Error('Nominal bayar tidak valid');
+        }
+
+        // 1. Ambil & lock Data Toko.
+        // Lock ini men-serialisasi pembuatan nomor invoice per toko.
         const [toko] = await connection.query(
-            'SELECT nama_toko, telepon, alamat FROM toko WHERE id = ?', 
+            'SELECT nama_toko, telepon, alamat FROM toko WHERE id = ? FOR UPDATE',
             [toko_id]
         );
-        
+
         if (!toko[0]) {
             throw new Error('Toko tidak ditemukan');
         }
@@ -38,8 +60,12 @@ class Transaksi {
         const alamatToko = toko[0].alamat;
 
         // 2. Ambil Nama Kasir (User)
-        const [user] = await connection.query('SELECT nama_lengkap FROM users WHERE id = ?', [user_id]);
-        const namaKasir = user[0]?.nama_lengkap || 'Unknown';
+        const [user] = await connection.query(
+            'SELECT nama_lengkap FROM users WHERE id = ? AND is_active = 1',
+            [user_id]
+        );
+        if (!user[0]) throw new Error('Kasir tidak ditemukan atau tidak aktif');
+        const namaKasir = user[0].nama_lengkap;
 
         // 3. Ambil Nama Member
         let namaMember = 'Non-Member';
@@ -53,45 +79,70 @@ class Transaksi {
         let totalDiskonTransaksi = 0;
         const preparedItems = [];
 
-        // 4. Olah Items (Ambil Data Produk & Hitung Otomatis)
-        for (const item of items) {
+        // 4. Olah Items (Ambil Data Produk, lock, & hitung otomatis)
+        // Urutkan berdasarkan produk_id agar urutan lock konsisten (hindari deadlock).
+        const sortedItems = [...items].sort(
+            (a, b) => Number(a.produk_id) - Number(b.produk_id)
+        );
+
+        for (const item of sortedItems) {
+            const qty = Number(item.qty);
+            if (!Number.isInteger(qty) || qty <= 0) {
+                throw new Error('Quantity harus berupa bilangan bulat lebih dari 0');
+            }
+
             const [produk] = await connection.query(
-                'SELECT nama_produk, harga_jual, harga_beli, stok FROM produk WHERE id = ? AND toko_id = ?', 
-                [item.produk_id, toko_id] // Saya tambahkan toko_id untuk validasi
+                'SELECT nama_produk, harga_jual, harga_beli, stok FROM produk WHERE id = ? AND toko_id = ? AND deleted_at IS NULL FOR UPDATE',
+                [item.produk_id, toko_id]
             );
 
             if (!produk[0]) throw new Error(`Produk ID ${item.produk_id} tidak ditemukan di toko ini`);
-            if (produk[0].stok < item.qty) throw new Error(`Stok ${produk[0].nama_produk} habis!`);
 
             const p = produk[0];
-            const diskonPerItem = item.diskon || 0;
-            const subtotal = (p.harga_jual - diskonPerItem) * item.qty;
-            const labaPerItem = (p.harga_jual - p.harga_beli - diskonPerItem) * item.qty;
+            const hargaJual = Number(p.harga_jual);
+            const hargaBeli = Number(p.harga_beli);
+            const diskonPerItem = Number(item.diskon || 0);
+
+            if (!Number.isFinite(diskonPerItem) || diskonPerItem < 0) {
+                throw new Error('Diskon tidak boleh negatif');
+            }
+            if (diskonPerItem > hargaJual) {
+                throw new Error(`Diskon melebihi harga jual untuk ${p.nama_produk}`);
+            }
+            if (Number(p.stok) < qty) throw new Error(`Stok ${p.nama_produk} tidak mencukupi`);
+
+            const subtotal = (hargaJual - diskonPerItem) * qty;
+            const labaPerItem = (hargaJual - hargaBeli - diskonPerItem) * qty;
 
             totalTransaksi += subtotal;
             totalLabaTransaksi += labaPerItem;
-            totalDiskonTransaksi += (diskonPerItem * item.qty);
+            totalDiskonTransaksi += diskonPerItem * qty;
 
             preparedItems.push({
-                ...item,
+                produk_id: item.produk_id,
+                qty: qty,
+                diskon: diskonPerItem,
                 nama_produk: p.nama_produk,
-                harga_jual: p.harga_jual,
-                harga_beli: p.harga_beli,
+                harga_jual: hargaJual,
+                harga_beli: hargaBeli,
                 laba: labaPerItem,
                 subtotal: subtotal,
-                diskon: diskonPerItem
+                stok_sebelum: Number(p.stok),
+                stok_sesudah: Number(p.stok) - qty
             });
         }
 
-        const invoice = await this.generateInvoice(toko_id);
-        const kembali = bayar - totalTransaksi;
+        const invoice = await this.generateInvoice(toko_id, connection);
+        // Status ditentukan server, bukan client.
+        const status = bayarNum >= totalTransaksi ? 'Lunas' : 'Belum Lunas';
+        const kembali = Math.max(0, bayarNum - totalTransaksi);
 
         // 5. Simpan ke Tabel Transaksi
         const [resT] = await connection.query(
             `INSERT INTO transaksi 
             (Invoice, Total, kembali, Member, Metode, Kasir, Status, total_laba, total_diskon, toko_id, member_id, user_id) 
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [invoice, totalTransaksi, kembali, namaMember, metode, namaKasir, status, totalLabaTransaksi, totalDiskonTransaksi, toko_id, member_id, user_id]
+            [invoice, totalTransaksi, kembali, namaMember, metode || null, namaKasir, status, totalLabaTransaksi, totalDiskonTransaksi, toko_id, member_id || null, user_id]
         );
 
         // 6. Simpan Detail & Update Stok
@@ -103,16 +154,17 @@ class Transaksi {
                 [resT.insertId, pi.produk_id, pi.nama_produk, pi.harga_jual, pi.harga_beli, pi.laba, pi.diskon, pi.qty, pi.subtotal]
             );
 
-            await connection.query('UPDATE produk SET stok = stok - ? WHERE id = ? AND toko_id = ?', 
-                [pi.qty, pi.produk_id, toko_id]);
-
-            // Ambil nilai stok terbaru
-            const [stokTerbaru] = await connection.query(
-                'SELECT stok FROM produk WHERE id = ? AND toko_id = ?', 
-                [pi.produk_id, toko_id]
+            // Update stok atomik: gagal jika stok sudah tidak mencukupi
+            const [stokResult] = await connection.query(
+                'UPDATE produk SET stok = stok - ? WHERE id = ? AND toko_id = ? AND stok >= ?',
+                [pi.qty, pi.produk_id, toko_id, pi.qty]
             );
-            const stok_sesudah = stokTerbaru[0].stok;
-            const stok_sebelum = stok_sesudah + pi.qty;
+            if (stokResult.affectedRows === 0) {
+                throw new Error(`Stok ${pi.nama_produk} berubah, silakan ulangi transaksi`);
+            }
+
+            const stok_sesudah = pi.stok_sesudah;
+            const stok_sebelum = pi.stok_sebelum;
 
             // Jalankan Query Mutasi Stok
             await connection.query(
@@ -144,7 +196,11 @@ class Transaksi {
             nama_toko: namaToko,
             telepon: noTlpToko,
             alamat: alamatToko,
-            preparedItems
+            status,
+            // Jangan kirim harga_beli & laba (margin) ke client
+            preparedItems: preparedItems.map(
+                ({ harga_beli, laba, stok_sebelum, stok_sesudah, ...item }) => item
+            )
         };
     } catch (error) {
         await connection.rollback();
@@ -162,20 +218,24 @@ class Transaksi {
     //     `);
     //     return detail;
     // }
-static async getTransaksi(page = 1, limit = 10) {
+static async getTransaksi(page = 1, limit = 10, toko_id = null) {
     const offset = (page - 1) * limit;
+    const whereClause = toko_id ? 'WHERE toko_id = ?' : '';
+    const filterParams = toko_id ? [toko_id] : [];
 
     // Ambil data
     const [data] = await db.query(
-        `SELECT * FROM transaksi 
-         ORDER BY created_at DESC 
+        `SELECT * FROM transaksi
+         ${whereClause}
+         ORDER BY created_at DESC
          LIMIT ? OFFSET ?`,
-        [limit, offset]
+        [...filterParams, limit, offset]
     );
 
     // Hitung total data
     const [[{ total }]] = await db.query(
-        `SELECT COUNT(*) AS total FROM transaksi`
+        `SELECT COUNT(*) AS total FROM transaksi ${whereClause}`,
+        filterParams
     );
 
     return {
@@ -258,15 +318,14 @@ static async getByToko(toko_id, date = null, page = 1, limit = 50) {
         };
     }
 
-    static async cancel(transaksiId, data) {
-        const { user_id, alasan } = data; // Opsional: untuk mencatat siapa yang cancel
+    static async cancel(transaksiId, data = {}) {
         const connection = await db.getConnection();
         await connection.beginTransaction();
 
         try {
-            // 1. Cek apakah transaksi ada dan statusnya belum 'Cancel'
+            // 1. Lock transaksi agar dua cancel bersamaan tidak double-restore
             const [transaksi] = await connection.query(
-                'SELECT Status, toko_id FROM transaksi WHERE id = ?', 
+                'SELECT Status, toko_id FROM transaksi WHERE id = ? FOR UPDATE',
                 [transaksiId]
             );
 
@@ -275,38 +334,42 @@ static async getByToko(toko_id, date = null, page = 1, limit = 50) {
 
             const toko_id = transaksi[0].toko_id;
 
-            // 2. Ambil semua detail item dari transaksi tersebut
+            // 2. Ambil detail, urutkan untuk urutan lock yang konsisten
             const [details] = await connection.query(
-                'SELECT produk_id, Quantity, Harga_Beli, Harga_Jual FROM detail_transaksi WHERE transaksi_id = ?',
+                'SELECT produk_id, Quantity, Harga_Beli, Harga_Jual FROM detail_transaksi WHERE transaksi_id = ? ORDER BY produk_id',
                 [transaksiId]
             );
 
-            // 3. Loop untuk mengembalikan stok dan catat mutasi
+            // 3. Kembalikan stok & catat mutasi
             for (const item of details) {
-                // A. Ambil stok saat ini sebelum dikembalikan
-                const [produk] = await connection.query('SELECT stok FROM produk WHERE id = ?', [item.produk_id]);
-                const stok_sebelum = produk[0].stok;
-                const stok_sesudah = stok_sebelum + item.Quantity;
+                const qty = Number(item.Quantity);
 
-                // B. Update stok di tabel produk (Tambah Kembali)
+                const [produk] = await connection.query(
+                    'SELECT stok FROM produk WHERE id = ? AND toko_id = ? FOR UPDATE',
+                    [item.produk_id, toko_id]
+                );
+                if (!produk[0]) throw new Error(`Produk ID ${item.produk_id} tidak ditemukan di toko ini`);
+
+                const stok_sebelum = Number(produk[0].stok);
+                const stok_sesudah = stok_sebelum + qty;
+
                 await connection.query(
-                    'UPDATE produk SET stok = ? WHERE id = ?',
-                    [stok_sesudah, item.produk_id]
+                    'UPDATE produk SET stok = stok + ? WHERE id = ? AND toko_id = ?',
+                    [qty, item.produk_id, toko_id]
                 );
 
-                // C. Catat di Mutasi Stok (Tipe: Masuk, Sumber: cancel_penjualan)
                 await connection.query(
-                    `INSERT INTO mutasi_stok 
-                    (produk_id, toko_id, quantity, stok_sebelum, stok_sesudah, tipe, sumber, ref_id, harga_beli, harga_jual, created_at) 
+                    `INSERT INTO mutasi_stok
+                    (produk_id, toko_id, quantity, stok_sebelum, stok_sesudah, tipe, sumber, ref_id, harga_beli, harga_jual, created_at)
                     VALUES (?, ?, ?, ?, ?, 'masuk', 'cancel_penjualan', ?, ?, ?, NOW())`,
-                    [item.produk_id, toko_id, item.Quantity, stok_sebelum, stok_sesudah, transaksiId, item.Harga_Beli, item.Harga_Jual]
+                    [item.produk_id, toko_id, qty, stok_sebelum, stok_sesudah, transaksiId, item.Harga_Beli, item.Harga_Jual]
                 );
             }
 
             // 4. Ubah status transaksi menjadi 'Cancel'
             await connection.query(
-                'UPDATE transaksi SET Status = "Cancel" WHERE id = ?',
-                [transaksiId]
+                'UPDATE transaksi SET Status = ? WHERE id = ?',
+                ['Cancel', transaksiId]
             );
 
             await connection.commit();

@@ -1,0 +1,278 @@
+{
+  "info": {
+    "_postman_id": "f3b6a2c1-8d4e-4a7b-9c2d-1e5f7a9b3c6d",
+    "name": "POS API",
+    "description": "Collection contoh POS API. Import environment POS Local, isi username/password/toko_id/produk_id, lalu jalankan request Login — token akan tersimpan otomatis dan dipakai request lain.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      { "key": "token", "value": "{{token}}", "type": "string" }
+    ]
+  },
+  "variable": [
+    { "key": "token", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Login",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "if (body && body.success && body.data && body.data.token) {",
+                  "    pm.collectionVariables.set('token', body.data.token);",
+                  "    pm.environment.set('token', body.data.token);",
+                  "    console.log('Token tersimpan. Role:', body.data.user && body.data.user.role);",
+                  "} else {",
+                  "    console.log('Login gagal:', JSON.stringify(body));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{username}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/auth/login",
+            "auth": { "type": "noauth" },
+            "description": "Login publik. Respons berisi data.token (JWT). Token otomatis disimpan oleh tab Tests ke variabel {{token}}."
+          }
+        },
+        {
+          "name": "Profile Saya",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/auth/profile",
+            "description": "Contoh endpoint terproteksi. Memakai collection auth Bearer {{token}}."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Produk",
+      "item": [
+        {
+          "name": "Get Produk (semua)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/produk?page=1&limit=20&toko_id={{toko_id}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "produk"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "20" },
+                { "key": "toko_id", "value": "{{toko_id}}" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Produk by Toko",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/produk/toko/{{toko_id}}?page=1&limit=50",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "produk", "toko", "{{toko_id}}"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "50" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Produk by ID",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/produk/{{produk_id}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Transaksi",
+      "item": [
+        {
+          "name": "Get Transaksi",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/transaksi?page=1&limit=10",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "transaksi"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "10" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create Transaksi",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": [\n    { \"produk_id\": {{produk_id}}, \"qty\": 1, \"diskon\": 0 }\n  ],\n  \"bayar\": 20000,\n  \"metode\": \"cash\",\n  \"toko_id\": {{toko_id}}\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/transaksi",
+            "description": "user_id diambil dari token. qty harus integer > 0. Status Lunas/Belum Lunas dihitung server."
+          }
+        },
+        {
+          "name": "Cancel Transaksi (admin/owner)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"alasan\": \"salah input\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/transaksi/cancel/{{transaksi_id}}",
+            "description": "Ganti {{transaksi_id}} dengan ID transaksi. Hanya admin/owner."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Return",
+      "item": [
+        {
+          "name": "Create Return",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tanggal\": \"2026-12-01\",\n  \"toko_id\": {{toko_id}},\n  \"keterangan\": \"contoh return\",\n  \"details\": [\n    { \"produk_id\": {{produk_id}}, \"quantity\": 1, \"alasan_return\": \"rusak\" }\n  ]\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/return",
+            "description": "Status return baru selalu pending. users_id diambil dari token."
+          }
+        },
+        {
+          "name": "Approve Return (admin/owner)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"approved\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/api/return/{{return_id}}/status",
+            "description": "Ganti {{return_id}}. approved menambah stok; rejected/pending dari approved mengurangi stok."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Laporan (admin/owner)",
+      "item": [
+        {
+          "name": "Laporan Nilai Stok",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/laporan/nilai-stok/{{toko_id}}"
+          }
+        },
+        {
+          "name": "Laporan Transaksi",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/laporan/transaksi/{{toko_id}}?start=2026-12-01&end=2026-12-31",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "laporan", "transaksi", "{{toko_id}}"],
+              "query": [
+                { "key": "start", "value": "2026-12-01" },
+                { "key": "end", "value": "2026-12-31" }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Absensi",
+      "item": [
+        {
+          "name": "Upload Absensi (multipart)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "jenis", "value": "masuk", "type": "text" },
+                { "key": "tanggal", "value": "2026-12-01", "type": "text" },
+                { "key": "toko_id", "value": "{{toko_id}}", "type": "text" },
+                { "key": "foto", "type": "file", "src": "" }
+              ]
+            },
+            "url": "{{baseUrl}}/api/absensi",
+            "description": "Pilih file gambar pada field foto (wajib, maks 5MB)."
+          }
+        }
+      ]
+    },
+    {
+      "name": "User (admin/owner)",
+      "item": [
+        {
+          "name": "Get All Users",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/users?page=1&limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "users"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "20" }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

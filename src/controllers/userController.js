@@ -13,6 +13,14 @@ exports.createUser = async (req, res) => {
       toko_id
     } = req.body;
 
+    // Hanya owner yang boleh membuat user ber-role owner
+    if (role === 'owner' && req.user.role !== 'owner') {
+      return res.status(403).json({
+        success: false,
+        message: "Hanya owner yang dapat membuat user dengan role owner"
+      });
+    }
+
     // Validasi input wajib
     if (!username || !password || !nama_lengkap) {
       return res.status(400).json({
@@ -128,6 +136,16 @@ exports.getUserById = async (req, res) => {
   try {
     const { id } = req.params;
 
+    const isAdmin = ['admin', 'owner'].includes(req.user.role);
+    const isSelf = String(req.user.id) === String(id);
+
+    if (!isAdmin && !isSelf) {
+      return res.status(403).json({
+        success: false,
+        message: "Akses ditolak. Anda hanya dapat melihat profil sendiri"
+      });
+    }
+
     const user = await User.getById(id);
 
     if (!user) {
@@ -209,12 +227,46 @@ exports.updateUser = async (req, res) => {
       current_password
     } = req.body;
 
+    const isAdmin = ['admin', 'owner'].includes(req.user.role);
+    const isSelf = String(req.user.id) === String(id);
+
+    if (!isAdmin && !isSelf) {
+      return res.status(403).json({
+        success: false,
+        message: "Akses ditolak. Anda hanya dapat mengubah profil sendiri"
+      });
+    }
+
+    // Field sensitif hanya boleh diubah admin/owner
+    if (!isAdmin && (role !== undefined || is_active !== undefined || toko_id !== undefined || group_id !== undefined)) {
+      return res.status(403).json({
+        success: false,
+        message: "Hanya admin/owner yang dapat mengubah role, status aktif, toko, atau group"
+      });
+    }
+
     // Cek apakah user exists
-    const userExists = await User.exists(id);
-    if (!userExists) {
+    const targetUser = await User.getById(id);
+    if (!targetUser) {
       return res.status(404).json({
         success: false,
         message: "User tidak ditemukan"
+      });
+    }
+
+    // Admin (bukan owner) tidak boleh memodifikasi user owner
+    if (targetUser.role === 'owner' && req.user.role !== 'owner') {
+      return res.status(403).json({
+        success: false,
+        message: "Hanya owner yang dapat mengubah user owner"
+      });
+    }
+
+    // Hanya owner yang boleh memberikan role owner
+    if (role === 'owner' && req.user.role !== 'owner') {
+      return res.status(403).json({
+        success: false,
+        message: "Hanya owner yang dapat memberikan role owner"
       });
     }
 
@@ -272,9 +324,16 @@ exports.updateUser = async (req, res) => {
         });
       }
 
-      // Jika current_password dikirim, verifikasi dulu (untuk user ganti password sendiri)
-      // Jika tidak dikirim, dianggap admin reset -> langsung update tanpa verifikasi
-      if (current_password) {
+      // Ganti password sendiri selalu wajib verifikasi current_password.
+      // Admin/owner boleh mereset password user lain tanpa current_password.
+      if (isSelf || current_password) {
+        if (!current_password) {
+          return res.status(400).json({
+            success: false,
+            message: "current_password wajib diisi untuk mengganti password sendiri"
+          });
+        }
+
         const userWithPass = await User.getByIdWithPassword(id);
         if (!userWithPass) {
           return res.status(404).json({
@@ -289,12 +348,6 @@ exports.updateUser = async (req, res) => {
             message: "Password lama salah"
           });
         }
-      } else {
-        // Opsional: jika ada auth dan bukan admin/owner, wajib kirim current_password saat update password diri sendiri
-        // Uncomment jika ingin ketat:
-        // if (req.user && String(req.user.id) === String(id) && !['admin','owner'].includes(req.user.role)) {
-        //   return res.status(400).json({ success:false, message:"current_password wajib diisi untuk ganti password" });
-        // }
       }
     }
 
@@ -351,6 +404,16 @@ exports.updatePassword = async (req, res) => {
     const { current_password, new_password, password } = req.body;
     const finalNewPassword = new_password || password;
 
+    const isAdmin = ['admin', 'owner'].includes(req.user.role);
+    const isSelf = String(req.user.id) === String(id);
+
+    if (!isAdmin && !isSelf) {
+      return res.status(403).json({
+        success: false,
+        message: "Akses ditolak. Anda hanya dapat mengganti password sendiri"
+      });
+    }
+
     if (!finalNewPassword) {
       return res.status(400).json({
         success: false,
@@ -366,16 +429,31 @@ exports.updatePassword = async (req, res) => {
     }
 
     // Cek user exists dulu
-    const userExists = await User.exists(id);
-    if (!userExists) {
+    const targetUser = await User.getById(id);
+    if (!targetUser) {
       return res.status(404).json({
         success: false,
         message: "User tidak ditemukan"
       });
     }
 
-    // Jika current_password dikirim, verifikasi. Jika tidak, allow admin reset (tanpa verifikasi)
-    if (current_password) {
+    // Admin (bukan owner) tidak boleh mereset password user owner
+    if (targetUser.role === 'owner' && req.user.role !== 'owner') {
+      return res.status(403).json({
+        success: false,
+        message: "Hanya owner yang dapat mereset password user owner"
+      });
+    }
+
+    // Self-service wajib current_password; admin/owner boleh reset user lain tanpa verifikasi.
+    if (isSelf || current_password) {
+      if (!current_password) {
+        return res.status(400).json({
+          success: false,
+          message: "current_password wajib diisi untuk mengganti password sendiri"
+        });
+      }
+
       const user = await User.getByIdWithPassword(id);
       if (!user) {
         return res.status(404).json({
@@ -420,19 +498,27 @@ exports.deleteUser = async (req, res) => {
     const { id } = req.params;
 
     // Cek apakah user exists
-    const userExists = await User.exists(id);
-    if (!userExists) {
+    const targetUser = await User.getById(id);
+    if (!targetUser) {
       return res.status(404).json({
         success: false,
         message: "User tidak ditemukan"
       });
     }
 
-    // Tidak boleh delete diri sendiri (jika ada auth)
-    if (req.user && req.user.id === parseInt(id)) {
+    // Tidak boleh delete diri sendiri
+    if (String(req.user.id) === String(id)) {
       return res.status(403).json({
         success: false,
         message: "Tidak dapat menghapus akun sendiri"
+      });
+    }
+
+    // Hanya owner yang boleh menghapus user owner
+    if (targetUser.role === 'owner' && req.user.role !== 'owner') {
+      return res.status(403).json({
+        success: false,
+        message: "Hanya owner yang dapat menghapus user owner"
       });
     }
 
