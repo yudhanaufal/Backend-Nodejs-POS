@@ -157,7 +157,7 @@ class Operasional {
   /**
    * READ - Get operasional by toko_id
    */
-  static async getByTokoId(tokoId, page = 1, limit = 10, filters = {}) {
+  static async getByTokoId(tokoId, page = 1, limit = 100, filters = {}) {
     const offset = (page - 1) * limit;
     let whereClause = 'WHERE o.toko_id = ?';
     const params = [tokoId];
