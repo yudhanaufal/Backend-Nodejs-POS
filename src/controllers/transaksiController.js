@@ -3,13 +3,43 @@ const Transaksi = require('../models/Transaksi');
     exports.createTransaksi = async (req, res) => {
         try {
             const result = await Transaksi.create(req.body);
+            const message = result.status === 'Pengiriman'
+                ? "Transaksi pengiriman berhasil dibuat dan stok belum dikurangi"
+                : "Transaksi berhasil dan stok telah diperbarui";
+
             res.status(201).json({
                 status: "Success",
-                message: "Transaksi berhasil dan stok telah diperbarui",
+                message,
                 data: result
             });
         } catch (error) {
             res.status(400).json({ // 400 jika error bisnis (seperti stok habis)
+                status: "Error",
+                message: error.message
+            });
+        }
+    };
+
+    exports.updateStatusTransaksi = async (req, res) => {
+        try {
+            const { id } = req.params;
+            const { status } = req.body;
+
+            if (!status) {
+                return res.status(400).json({
+                    status: "Error",
+                    message: "Status harus diisi"
+                });
+            }
+
+            const result = await Transaksi.updateStatus(id, status);
+            res.json({
+                status: "Success",
+                message: result.message,
+                data: result
+            });
+        } catch (error) {
+            res.status(400).json({
                 status: "Error",
                 message: error.message
             });
