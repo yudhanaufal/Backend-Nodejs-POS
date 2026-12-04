@@ -350,9 +350,9 @@ static async getByToko(toko_id, date = null, page = 1, limit = 50) {
                     );
                 }
 
-                // Update status ke Lunas serta samakan created_at dengan updated_at
+                // Update status ke Lunas serta samakan Tanggal dengan updated_at
                 await connection.query(
-                    'UPDATE transaksi SET Status = ?, created_at = NOW(), updated_at = NOW() WHERE id = ?',
+                    'UPDATE transaksi SET Status = ?, Tanggal = NOW(), updated_at = NOW() WHERE id = ?',
                     [targetStatus, transaksiId]
                 );
 
@@ -361,14 +361,14 @@ static async getByToko(toko_id, date = null, page = 1, limit = 50) {
                     id: Number(transaksiId),
                     status_lama: currentStatus,
                     status_baru: targetStatus,
-                    message: "Status transaksi berhasil diubah ke Lunas, stok dikurangi, dan created_at disamakan dengan updated_at"
+                    message: "Status transaksi berhasil diubah ke Lunas, stok dikurangi, dan Tanggal disamakan dengan updated_at"
                 };
             }
 
             if (currentLower === 'pengiriman' && targetLower === 'cancel') {
                 // Dari Pengiriman ke Cancel: stok tidak pernah dikurangi, jadi stok & mutasi_stok tidak berubah
                 await connection.query(
-                    'UPDATE transaksi SET Status = ?, updated_at = NOW() WHERE id = ?',
+                    'UPDATE transaksi SET Status = ?, Tanggal = NOW(), updated_at = NOW() WHERE id = ?',
                     [targetStatus, transaksiId]
                 );
 
@@ -405,7 +405,7 @@ static async getByToko(toko_id, date = null, page = 1, limit = 50) {
                 }
 
                 await connection.query(
-                    'UPDATE transaksi SET Status = ?, updated_at = NOW() WHERE id = ?',
+                    'UPDATE transaksi SET Status = ?, Tanggal = NOW(), updated_at = NOW() WHERE id = ?',
                     [targetStatus, transaksiId]
                 );
 
@@ -448,7 +448,7 @@ static async getByToko(toko_id, date = null, page = 1, limit = 50) {
             // Jika status sebelumnya Pengiriman, stok tidak pernah berkurang sehingga tidak perlu dikembalikan atau dicatat mutasi
             if (currentLower === 'pengiriman') {
                 await connection.query(
-                    'UPDATE transaksi SET Status = "Cancel", updated_at = NOW() WHERE id = ?',
+                    'UPDATE transaksi SET Status = "Cancel", Tanggal = NOW(), updated_at = NOW() WHERE id = ?',
                     [transaksiId]
                 );
 
@@ -486,7 +486,7 @@ static async getByToko(toko_id, date = null, page = 1, limit = 50) {
 
             // 4. Ubah status transaksi menjadi 'Cancel'
             await connection.query(
-                'UPDATE transaksi SET Status = "Cancel", updated_at = NOW() WHERE id = ?',
+                'UPDATE transaksi SET Status = "Cancel", Tanggal = NOW(), updated_at = NOW() WHERE id = ?',
                 [transaksiId]
             );
 
